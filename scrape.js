@@ -431,13 +431,59 @@ async function exportarExcel(filas, department) {
     { header: 'Directorio funcionarios', key: 'directorio', width: 45 },
     { header: 'Estado del scrapeo', key: 'estado', width: 35 },
   ];
-  ws.getRow(1).font = { bold: true };
-  ws.autoFilter = { from: 'A1', to: 'L1' };
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
 
   filas
     .sort((a, b) => a.provincia.localeCompare(b.provincia) || a.municipalidad.localeCompare(b.municipalidad))
     .forEach((f) => ws.addRow(f));
+
+  // ================= DISEÑO Y FORMATO =================
+  ws.autoFilter = { from: 'A1', to: 'L1' };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+
+  // Fondo a las columnas de Alcalde (Celeste claro)
+  [4, 5, 6].forEach(c => {
+    ws.getColumn(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
+  });
+
+  // Fondo a las columnas de Gerente (Naranja claro)
+  [7, 8, 9].forEach(c => {
+    ws.getColumn(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCE4D6' } };
+  });
+
+  // Aplicar bordes y alinear a todas las celdas
+  ws.eachRow((row) => {
+    row.eachCell((cell) => {
+      cell.border = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' }
+      };
+      cell.alignment = { vertical: 'middle', wrapText: true };
+    });
+  });
+
+  // Formato especial para la cabecera (Fila 1)
+  const headerRow = ws.getRow(1);
+  headerRow.height = 25;
+  for (let i = 1; i <= 12; i++) {
+    const cell = headerRow.getCell(i);
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }; // Texto blanco
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    
+    // Color por defecto (Gris oscuro)
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF595959' } };
+    
+    // Color encabezados Alcalde (Azul)
+    if ([4, 5, 6].includes(i)) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0070C0' } };
+    }
+    // Color encabezados Gerente (Naranja oscuro)
+    if ([7, 8, 9].includes(i)) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC65911' } };
+    }
+  }
+  // ====================================================
 
   const filePath = path.join(
     OUTPUT_DIR,
