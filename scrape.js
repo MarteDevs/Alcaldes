@@ -35,6 +35,7 @@ const args = process.argv.slice(2).reduce((acc, arg) => {
 const DEPARTMENT = args.department || 'Cajamarca';
 const LIMIT = args.limit ? parseInt(args.limit, 10) : null; // null = sin límite
 const CONCURRENCY = args.concurrency ? parseInt(args.concurrency, 10) : 3;
+const DEBUG_RUN_ID = args['debug-run'] || 'pre-fix';
 const NAV_TIMEOUT = 25000; // ms por página
 const OUTPUT_DIR = path.join(__dirname, 'output');
 const BASE_URL = 'https://www.gob.pe';
@@ -48,6 +49,46 @@ function log(...msg) {
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+function normalizarCargo(valor) {
+  return (valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// #region debug-point A:report-helper
+async function debugReport(hypothesisId, location, msg, data = {}) {
+  const envPath = path.join(__dirname, '..', '.dbg', 'missing-officials.env');
+  let debugServerUrl = 'http://127.0.0.1:7777/event';
+  let debugSessionId = 'missing-officials';
+  try {
+    const envContent = fs.readFileSync(envPath, 'utf8');
+    debugServerUrl =
+      envContent.match(/DEBUG_SERVER_URL=(.+)/)?.[1]?.trim() || debugServerUrl;
+    debugSessionId =
+      envContent.match(/DEBUG_SESSION_ID=(.+)/)?.[1]?.trim() || debugSessionId;
+  } catch {}
+
+  try {
+    await fetch(debugServerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: debugSessionId,
+        runId: DEBUG_RUN_ID,
+        hypothesisId,
+        location,
+        msg: `[DEBUG] ${msg}`,
+        data,
+        ts: Date.now(),
+      }),
+    });
+  } catch {}
+}
+// #endregion
 
 /** Ejecuta `items` con un límite de concurrencia `n`, llamando a fn(item, index) */
 async function runWithConcurrency(items, n, fn) {
@@ -167,112 +208,204 @@ async function extraerFuncionarios(context, entidad) {
   const directorioUrl = `${BASE_URL}/institucion/${entidad.slug}/funcionarios`;
   resultadoVacio.directorioUrl = directorioUrl;
 
-  const page = await context.newPage();
-  try {
-    const resp = await page.goto(directorioUrl, {
-      waitUntil: 'domcontentloaded',
-      timeout: NAV_TIMEOUT,
-    });
+  const MAX_RETRIES = 2; // Intento inicial + 1 reintento por posibles falsos vacíos
 
-    if (!resp || resp.status() >= 400) {
-      resultadoVacio.estado = `No disponible (HTTP ${resp ? resp.status() : 's/resp'})`;
-      return resultadoVacio;
-    }
-
-    // Espera a que aparezca al menos una tarjeta, o que quede claro que no hay ninguna
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    const page = await context.newPage();
     try {
-      await page.waitForSelector('a.institution__higher-official-name', { timeout: 8000 });
-    } catch {
-      resultadoVacio.estado = 'Directorio vacío o no publicado';
-      return resultadoVacio;
-    }
-
-    // SELECTOR: tarjetas de funcionarios
-    const funcionarios = await page.evaluate(() => {
-      const anchors = Array.from(
-        document.querySelectorAll('a.institution__higher-official-name')
-      );
-      return anchors.map((a) => {
-        const container = a.closest('div.flex.flex-col') || a.parentElement;
-        const nombre = (a.querySelector('h3')?.textContent || a.textContent || '').trim();
-
-        const roleEl = container ? container.querySelector('p') : null;
-        const cargo = roleEl ? roleEl.textContent.trim() : '';
-
-        const emailLink = container
-          ? container.querySelector('a[data-ga-element-type="email"], a[href^="mailto:"]')
-          : null;
-        let correo = '';
-        if (emailLink) {
-          correo =
-            emailLink.getAttribute('data-ga-label') ||
-            (emailLink.getAttribute('href') || '').replace('mailto:', '') ||
-            emailLink.textContent.trim();
-        }
-
-        const phoneLink = container
-          ? container.querySelector(
-              'a[data-ga-element-type="phone"], a[data-ga-element-type="telephone"], a[href^="tel:"]'
-            )
-          : null;
-        let telefono = '';
-        if (phoneLink) {
-          telefono =
-            phoneLink.getAttribute('data-ga-label') ||
-            (phoneLink.getAttribute('href') || '').replace('tel:', '') ||
-            phoneLink.textContent.trim();
-        }
-        // Respaldo: si no hay <a> de teléfono, busca un patrón numérico suelto en el texto
-        if (!telefono && container) {
-          const texto = container.textContent || '';
-          const m = texto.match(/\b9\d{8}\b|\b0?\d{6,9}\b/);
-          if (m) telefono = m[0];
-        }
-
-        const perfilUrl = a.getAttribute('href') || '';
-
-        return { nombre, cargo, correo, telefono, perfilUrl };
+      const resp = await page.goto(directorioUrl, {
+        waitUntil: 'domcontentloaded',
+        timeout: NAV_TIMEOUT,
       });
-    });
 
-    const norm = (s) => (s || '').toUpperCase().trim();
+      // #region debug-point B:goto-response
+      await debugReport('B', 'scrape.js:172', 'Carga inicial del directorio', {
+        entidad: entidad.nombre,
+        slug: entidad.slug,
+        directorioUrl,
+        httpStatus: resp ? resp.status() : null,
+      });
+      // #endregion
 
-    const alcalde =
-      funcionarios.find((f) => norm(f.cargo) === 'ALCALDE') ||
-      funcionarios.find((f) => norm(f.cargo).includes('ALCALDE') && !norm(f.cargo).includes('TENIENTE'));
+      if (!resp || resp.status() >= 400) {
+        resultadoVacio.estado = `No disponible (HTTP ${resp ? resp.status() : 's/resp'})`;
+        return resultadoVacio;
+      }
 
-    const gerente = funcionarios.find((f) => norm(f.cargo).includes('GERENTE MUNICIPAL'));
-
-    resultadoVacio.alcalde = alcalde
-      ? {
-          nombre: alcalde.nombre,
-          correo: alcalde.correo,
-          telefono: alcalde.telefono,
-          perfilUrl: alcalde.perfilUrl ? `${BASE_URL}${alcalde.perfilUrl}` : '',
+      // Espera a que aparezca al menos una tarjeta, o que quede claro que no hay ninguna
+      try {
+        await page.waitForSelector('a.institution__higher-official-name', { timeout: 12000 });
+      } catch {
+        // #region debug-point C:empty-directory
+        await debugReport('C', 'scrape.js:184', 'No aparecio el selector principal', {
+          entidad: entidad.nombre,
+          directorioUrl,
+        });
+        // #endregion
+        resultadoVacio.estado = 'Directorio vacío o no publicado';
+        
+        if (attempt < MAX_RETRIES) {
+          log(`[Reintento ${attempt}/${MAX_RETRIES}] Timeout esperando funcionarios en ${entidad.nombre}. Reintentando...`);
+          await page.close();
+          continue;
         }
-      : null;
+        return resultadoVacio;
+      }
 
-    resultadoVacio.gerente = gerente
-      ? {
-          nombre: gerente.nombre,
-          correo: gerente.correo,
-          telefono: gerente.telefono,
-          perfilUrl: gerente.perfilUrl ? `${BASE_URL}${gerente.perfilUrl}` : '',
-        }
-      : null;
+      // #region debug-point D:dom-snapshot
+      const domSnapshot = await page.evaluate(() => {
+        const anchors = Array.from(document.querySelectorAll('a.institution__higher-official-name'));
+        return {
+          anchorCount: anchors.length,
+          sampleNames: anchors.slice(0, 5).map((a) => (a.textContent || '').trim()),
+          sampleRoles: anchors.slice(0, 5).map((a) => {
+            const container = a.closest('div.flex.flex-col') || a.parentElement;
+            return (container?.querySelector('p')?.textContent || '').trim();
+          }),
+          pageTextSample: (document.body?.innerText || '').slice(0, 600),
+        };
+      });
+      await debugReport('D', 'scrape.js:191', 'Snapshot del DOM antes de extraer', {
+        entidad: entidad.nombre,
+        directorioUrl,
+        ...domSnapshot,
+      });
+      // #endregion
 
-    if (!alcalde && !gerente) {
-      resultadoVacio.estado = 'Directorio encontrado pero sin Alcalde/Gerente listados';
-    } else {
-      resultadoVacio.estado = 'OK';
+      // SELECTOR: tarjetas de funcionarios
+      const funcionarios = await page.evaluate(() => {
+        const anchors = Array.from(
+          document.querySelectorAll('a.institution__higher-official-name')
+        );
+        return anchors.map((a) => {
+          const container = a.closest('div.flex.flex-col') || a.parentElement;
+          const nombre = (a.querySelector('h3')?.textContent || a.textContent || '').trim();
+
+          const roleEl = container ? container.querySelector('p') : null;
+          const cargo = roleEl ? roleEl.textContent.trim() : '';
+
+          const emailLink = container
+            ? container.querySelector('a[data-ga-element-type="email"], a[href^="mailto:"]')
+            : null;
+          let correo = '';
+          if (emailLink) {
+            correo =
+              emailLink.getAttribute('data-ga-label') ||
+              (emailLink.getAttribute('href') || '').replace('mailto:', '') ||
+              emailLink.textContent.trim();
+          }
+
+          const phoneLink = container
+            ? container.querySelector(
+                'a[data-ga-element-type="phone"], a[data-ga-element-type="telephone"], a[href^="tel:"]'
+              )
+            : null;
+          let telefono = '';
+          if (phoneLink) {
+            telefono =
+              phoneLink.getAttribute('data-ga-label') ||
+              (phoneLink.getAttribute('href') || '').replace('tel:', '') ||
+              phoneLink.textContent.trim();
+          }
+          // Respaldo: si no hay <a> de teléfono, busca un patrón numérico suelto en el texto
+          if (!telefono && container) {
+            const texto = container.textContent || '';
+            const m = texto.match(/\b9\d{8}\b|\b0?\d{6,9}\b/);
+            if (m) telefono = m[0];
+          }
+
+          const perfilUrl = a.getAttribute('href') || '';
+
+          return { nombre, cargo, correo, telefono, perfilUrl };
+        });
+      });
+
+      const esCargoAlcalde = (cargo) => {
+        const normalizado = normalizarCargo(cargo);
+        return (
+          (normalizado.includes('ALCALDE') || normalizado.includes('ALCALDIA')) &&
+          !normalizado.includes('TENIENTE') &&
+          !normalizado.includes('REGIDOR')
+        );
+      };
+
+      const esCargoGerenteMunicipal = (cargo) => {
+        const normalizado = normalizarCargo(cargo);
+        return (
+          normalizado.includes('GERENTE MUNICIPAL') ||
+          normalizado.includes('GERENTE GENERAL MUNICIPAL') ||
+          normalizado.includes('GERENCIA MUNICIPAL')
+        );
+      };
+
+      const alcalde = funcionarios.find((f) => esCargoAlcalde(f.cargo));
+      const gerente = funcionarios.find((f) => esCargoGerenteMunicipal(f.cargo));
+
+      // #region debug-point E:matching-result
+      await debugReport('E', 'scrape.js:240', 'Resultado del matching actual', {
+        entidad: entidad.nombre,
+        totalFuncionarios: funcionarios.length,
+        sampleFuncionarios: funcionarios.slice(0, 8),
+        alcaldeDetectado: alcalde,
+        gerenteDetectado: gerente,
+      });
+      // #endregion
+
+      resultadoVacio.alcalde = alcalde
+        ? {
+            nombre: alcalde.nombre,
+            correo: alcalde.correo,
+            telefono: alcalde.telefono,
+            perfilUrl: alcalde.perfilUrl ? `${BASE_URL}${alcalde.perfilUrl}` : '',
+          }
+        : null;
+
+      resultadoVacio.gerente = gerente
+        ? {
+            nombre: gerente.nombre,
+            correo: gerente.correo,
+            telefono: gerente.telefono,
+            perfilUrl: gerente.perfilUrl ? `${BASE_URL}${gerente.perfilUrl}` : '',
+          }
+        : null;
+
+      if (!alcalde && !gerente) {
+        resultadoVacio.estado = 'Directorio encontrado pero sin Alcalde/Gerente listados';
+      } else {
+        resultadoVacio.estado = 'OK';
+      }
+
+      // #region debug-point F:final-status
+      await debugReport('F', 'scrape.js:264', 'Estado final de la extraccion', {
+        entidad: entidad.nombre,
+        estado: resultadoVacio.estado,
+        alcaldeNombre: resultadoVacio.alcalde?.nombre || '',
+        gerenteNombre: resultadoVacio.gerente?.nombre || '',
+      });
+      // #endregion
+
+      return resultadoVacio;
+    } catch (err) {
+      // #region debug-point G:error
+      await debugReport('G', 'scrape.js:271', 'Error durante la extraccion', {
+        entidad: entidad.nombre,
+        directorioUrl,
+        error: err.message,
+      });
+      // #endregion
+      resultadoVacio.estado = `Error: ${err.message.split('\n')[0]}`;
+      
+      if (attempt < MAX_RETRIES) {
+        log(`[Reintento ${attempt}/${MAX_RETRIES}] Error en ${entidad.nombre}: ${err.message.split('\n')[0]}. Reintentando...`);
+        await page.close();
+        continue;
+      }
+      return resultadoVacio;
+    } finally {
+      if (!page.isClosed()) {
+        await page.close();
+      }
     }
-
-    return resultadoVacio;
-  } catch (err) {
-    resultadoVacio.estado = `Error: ${err.message.split('\n')[0]}`;
-    return resultadoVacio;
-  } finally {
-    await page.close();
   }
 }
 
