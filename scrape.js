@@ -297,21 +297,23 @@ async function extraerFuncionarios(context, entidad) {
 
           const phoneLink = container
             ? container.querySelector(
-                'a[data-ga-element-type="phone"], a[data-ga-element-type="telephone"], a[href^="tel:"]'
+                'a[data-ga-element-type="phone"], a[data-ga-element-type="telephone"], a[href^="tel:"], a[title^="Llamar"], a[aria-label^="Llamar"]'
               )
             : null;
           let telefono = '';
           if (phoneLink) {
+            let href = phoneLink.getAttribute('href') || '';
             telefono =
               phoneLink.getAttribute('data-ga-label') ||
-              (phoneLink.getAttribute('href') || '').replace('tel:', '') ||
+              (href !== '#' ? href.replace('tel:', '') : '') ||
               phoneLink.textContent.trim();
           }
           // Respaldo: si no hay <a> de teléfono, busca un patrón numérico suelto en el texto
           if (!telefono && container) {
             const texto = container.textContent || '';
-            const m = texto.match(/\b9\d{8}\b|\b0?\d{6,9}\b/);
-            if (m) telefono = m[0];
+            // (?!\d) asegura que no sigan más números, sin requerir límite de palabra \b que falla si está pegado a letras (ej: 074210623Ver)
+            const m = texto.match(/(?:^|[^\d])(9\d{2}[\s-]?\d{3}[\s-]?\d{3}|0?\d{2,3}[\s-]?\d{6,7})(?!\d)/);
+            if (m) telefono = m[1].trim();
           }
 
           const perfilUrl = a.getAttribute('href') || '';
@@ -443,6 +445,9 @@ async function exportarExcel(filas, department) {
   // Fondo a las columnas de Alcalde (Celeste claro)
   [4, 5, 6].forEach(c => {
     ws.getColumn(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
+    if (c === 6) { // Resaltar el teléfono del Alcalde
+      ws.getColumn(c).font = { bold: true, color: { argb: 'FF000000' } };
+    }
   });
 
   // Fondo a las columnas de Gerente (Naranja claro)
