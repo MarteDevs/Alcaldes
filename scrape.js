@@ -208,7 +208,7 @@ async function extraerFuncionarios(context, entidad) {
   const directorioUrl = `${BASE_URL}/institucion/${entidad.slug}/funcionarios`;
   resultadoVacio.directorioUrl = directorioUrl;
 
-  const MAX_RETRIES = 2; // Intento inicial + 1 reintento por posibles falsos vacíos
+  const MAX_RETRIES = 3; // Intento inicial + 2 reintentos por posibles falsos vacíos
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     const page = await context.newPage();
@@ -234,7 +234,7 @@ async function extraerFuncionarios(context, entidad) {
 
       // Espera a que aparezca al menos una tarjeta, o que quede claro que no hay ninguna
       try {
-        await page.waitForSelector('a.institution__higher-official-name', { timeout: 12000 });
+        await page.waitForSelector('a.institution__higher-official-name', { timeout: 20000 });
       } catch {
         // #region debug-point C:empty-directory
         await debugReport('C', 'scrape.js:184', 'No aparecio el selector principal', {
